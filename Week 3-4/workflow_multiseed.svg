@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1540" viewBox="0 0 1200 1540" role="img" aria-labelledby="title description">
+  <title id="title">Workflow dự báo USD/VND với MC Dropout GRU và mô hình đối chứng</title>
+  <desc id="description">Sơ đồ từ dữ liệu chuỗi thời gian qua tiền xử lý, huấn luyện đa seed, suy luận xác suất, đánh giá và lưu kết quả.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M1,1 L11,6 L1,11 Z" fill="#64748b"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI", Arial, sans-serif; fill: #172033; }
+      .title { font-size: 30px; font-weight: 700; }
+      .subtitle { font-size: 17px; fill: #526179; }
+      .heading { font-size: 21px; font-weight: 700; }
+      .body { font-size: 17px; }
+      .small { font-size: 15px; fill: #46556d; }
+      .stage { fill: #ffffff; stroke: #cbd5e1; stroke-width: 2; }
+      .blue { fill: #eff6ff; stroke: #60a5fa; stroke-width: 2; }
+      .teal { fill: #ecfeff; stroke: #22a6a1; stroke-width: 2; }
+      .purple { fill: #f5f3ff; stroke: #8b7cf6; stroke-width: 2; }
+      .green { fill: #f0fdf4; stroke: #4ade80; stroke-width: 2; }
+      .orange { fill: #fff7ed; stroke: #fb923c; stroke-width: 2; }
+      .arrow { fill: none; stroke: #64748b; stroke-width: 3; marker-end: url(#arrow); }
+      .badge { fill: #1d4ed8; }
+      .badgeText { font-size: 15px; font-weight: 700; fill: #ffffff; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="1540" rx="24" fill="#f8fafc"/>
+  <text x="600" y="54" text-anchor="middle" class="title">Workflow dự báo tỷ giá USD/VND</text>
+  <text x="600" y="84" text-anchor="middle" class="subtitle">MC Dropout GRU và các mô hình đối chứng — đánh giá đa seed</text>
+
+  <rect x="100" y="115" width="1000" height="112" rx="18" class="stage"/>
+  <circle cx="145" cy="171" r="24" class="badge"/>
+  <text x="145" y="177" text-anchor="middle" class="badgeText">1</text>
+  <text x="190" y="157" class="heading">Dữ liệu chuỗi thời gian USD/VND</text>
+  <text x="190" y="190" class="body">Midpoint, Range và Close được ghép theo ngày; kiểm tra thứ tự và tính khớp ngày.</text>
+  <path d="M600 228 V260" class="arrow"/>
+
+  <rect x="100" y="275" width="1000" height="132" rx="18" class="blue"/>
+  <circle cx="145" cy="341" r="24" class="badge"/>
+  <text x="145" y="347" text-anchor="middle" class="badgeText">2</text>
+  <text x="190" y="317" class="heading">Chia tập theo thời gian</text>
+  <text x="190" y="350" class="body">Train: 1.213 dòng  •  Validation: 260 dòng  •  Test: 260 dòng</text>
+  <text x="190" y="379" class="small">Không xáo trộn thời gian; test chỉ dùng để đánh giá cuối cùng.</text>
+  <path d="M600 408 V440" class="arrow"/>
+
+  <rect x="100" y="455" width="1000" height="150" rx="18" class="teal"/>
+  <circle cx="145" cy="530" r="24" class="badge"/>
+  <text x="145" y="536" text-anchor="middle" class="badgeText">3</text>
+  <text x="190" y="497" class="heading">Tiền xử lý và tạo cửa sổ</text>
+  <text x="190" y="530" class="body">Fit MinMaxScaler trên train riêng cho Midpoint và Range.</text>
+  <text x="190" y="559" class="body">Dùng 20 ngày lịch sử làm đầu vào → dự báo Midpoint và Range ngày kế tiếp.</text>
+  <text x="190" y="586" class="small">Validation/Test được nối ngữ cảnh lịch sử trước đó; không dùng nhãn tương lai để train.</text>
+  <path d="M600 606 V638" class="arrow"/>
+
+  <rect x="100" y="653" width="1000" height="328" rx="18" class="stage"/>
+  <circle cx="145" cy="691" r="24" class="badge"/>
+  <text x="145" y="697" text-anchor="middle" class="badgeText">4</text>
+  <text x="190" y="698" class="heading">Huấn luyện và chọn checkpoint</text>
+  <rect x="810" y="670" width="250" height="38" rx="19" class="badge"/>
+  <text x="935" y="695" text-anchor="middle" class="badgeText">Seeds: 42, 123, 2025, 7, 2026</text>
+
+  <rect x="125" y="735" width="300" height="214" rx="16" class="blue"/>
+  <text x="275" y="775" text-anchor="middle" class="heading">MC Dropout GRU</text>
+  <text x="275" y="811" text-anchor="middle" class="body">2 lớp GRU • 64 units/lớp</text>
+  <text x="275" y="842" text-anchor="middle" class="body">Dropout p = 0,2</text>
+  <text x="275" y="873" text-anchor="middle" class="body">Adam • MSE • early stopping</text>
+  <text x="275" y="916" text-anchor="middle" class="small">Lưu checkpoint theo validation loss tốt nhất</text>
+
+  <rect x="450" y="735" width="300" height="214" rx="16" class="purple"/>
+  <text x="600" y="775" text-anchor="middle" class="heading">Mô hình đơn</text>
+  <text x="600" y="816" text-anchor="middle" class="body">Single-Run GRU</text>
+  <text x="600" y="850" text-anchor="middle" class="body">Single-Run LSTM</text>
+  <text x="600" y="891" text-anchor="middle" class="small">Cùng dữ liệu và quy trình đánh giá</text>
+  <text x="600" y="916" text-anchor="middle" class="small">Huấn luyện lại theo từng seed</text>
+
+  <rect x="775" y="735" width="300" height="214" rx="16" class="green"/>
+  <text x="925" y="775" text-anchor="middle" class="heading">ELSTM Ensemble</text>
+  <text x="925" y="816" text-anchor="middle" class="body">100 mô hình LSTM độc lập</text>
+  <text x="925" y="850" text-anchor="middle" class="body">Khác seed khởi tạo</text>
+  <text x="925" y="891" text-anchor="middle" class="small">Lấy trung bình dự báo</text>
+  <text x="925" y="916" text-anchor="middle" class="small">Độ phân tán tạo khoảng bất định</text>
+  <path d="M600 982 V1014" class="arrow"/>
+
+  <rect x="100" y="1029" width="1000" height="166" rx="18" class="orange"/>
+  <circle cx="145" cy="1112" r="24" class="badge"/>
+  <text x="145" y="1118" text-anchor="middle" class="badgeText">5</text>
+  <text x="190" y="1073" class="heading">Suy luận trên tập test</text>
+  <text x="190" y="1107" class="body">MC Dropout: bật dropout khi dự báo, lấy 100 mẫu Monte Carlo cho mỗi seed.</text>
+  <text x="190" y="1137" class="body">Tính trung bình Midpoint/Range và khoảng bất định 95%; Range được chặn không âm.</text>
+  <text x="190" y="1167" class="small">Tạo khoảng giá từ Midpoint ± Range/2 và đối chiếu với Close thực.</text>
+  <path d="M600 1196 V1228" class="arrow"/>
+
+  <rect x="100" y="1243" width="1000" height="151" rx="18" class="blue"/>
+  <circle cx="145" cy="1318" r="24" class="badge"/>
+  <text x="145" y="1324" text-anchor="middle" class="badgeText">6</text>
+  <text x="190" y="1285" class="heading">Đánh giá và so sánh</text>
+  <text x="190" y="1319" class="body">Điểm dự báo: MAE, RMSE cho Midpoint, Range và Close.</text>
+  <text x="190" y="1349" class="body">Khoảng dự báo: PICP và MPIW; tổng hợp trung bình ± độ lệch chuẩn qua seed.</text>
+  <text x="190" y="1378" class="small">So sánh MC Dropout GRU với Single-Run GRU, Single-Run LSTM và ELSTM.</text>
+  <path d="M600 1395 V1427" class="arrow"/>
+
+  <rect x="100" y="1442" width="1000" height="75" rx="18" class="stage"/>
+  <circle cx="145" cy="1479" r="24" class="badge"/>
+  <text x="145" y="1485" text-anchor="middle" class="badgeText">7</text>
+  <text x="190" y="1474" class="heading">Lưu kết quả</text>
+  <text x="190" y="1499" class="small">CSV metrics/dự báo • checkpoint • biểu đồ dự báo và boxplot sai số</text>
+</svg>
