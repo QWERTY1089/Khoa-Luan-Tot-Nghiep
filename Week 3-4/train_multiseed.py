@@ -17,6 +17,18 @@ DATA_DIR = Path(r"D:\KLTN\Week 1")
 SEEDS = (42, 123, 2025, 7, 2026)
 MC_PASSES = 100
 ELSTM_MEMBERS = 100
+INTERVAL_METHOD = "percentile95"
+
+
+def percentile_interval(
+    midpoint_draws: np.ndarray, range_draws: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    low_draws = midpoint_draws - range_draws / 2
+    high_draws = midpoint_draws + range_draws / 2
+    return (
+        np.percentile(low_draws, 2.5, axis=0),
+        np.percentile(high_draws, 97.5, axis=0),
+    )
 
 
 def main() -> None:
@@ -104,6 +116,8 @@ def main() -> None:
     actual_mid = actual["Mid"].to_numpy(dtype=float)
     actual_range = actual["Range"].to_numpy(dtype=float)
     actual_close = actual["Close"].to_numpy(dtype=float)
+    actual_low = actual_mid - actual_range / 2
+    actual_high = actual_mid + actual_range / 2
     model_names = (
         "MC Dropout GRU",
         "Single-Run GRU",
@@ -121,6 +135,7 @@ def main() -> None:
         "seeds": SEEDS,
         "mc_passes": MC_PASSES,
         "elstm_members": ELSTM_MEMBERS,
+        "interval_method": INTERVAL_METHOD,
         "models": {},
     }
     per_seed_path = ROOT / "multiseed_metrics.csv"
@@ -136,6 +151,9 @@ def main() -> None:
             raise ValueError(
                 "Existing checkpoint uses a different ELSTM_MEMBERS value"
             )
+        recompute_intervals = (
+            previous.get("interval_method") != INTERVAL_METHOD
+        )
 
         previous_seeds = {
             int(seed): models
@@ -206,6 +224,7 @@ def main() -> None:
         saved_checkpoints = previous
         saved_checkpoints["models"] = previous_seeds
         saved_checkpoints["seeds"] = SEEDS
+        saved_checkpoints["interval_method"] = INTERVAL_METHOD
         print(
             "Resuming from completed seeds: "
             + ", ".join(str(seed) for seed in sorted(previous_seeds)),
@@ -251,13 +270,13 @@ def main() -> None:
                 "Range MAE (VND)": range_mae,
                 "Range RMSE (VND)": range_rmse,
                 "Range PICP": np.mean(
-                    (actual_close >= interval_low)
-                    & (actual_close <= interval_high)
+                    (actual_low >= interval_low)
+                    & (actual_high <= interval_high)
                 ),
                 "Range MPIW (VND)": np.mean(interval_high - interval_low),
                 "Uncertainty PICP95": (
                     np.mean(
-                        (actual_close >= lower95) & (actual_close <= upper95)
+                        (actual_low >= lower95) & (actual_high <= upper95)
                     )
                     if lower95 is not None and upper95 is not None
                     else np.nan
@@ -278,6 +297,95 @@ def main() -> None:
         if lower95 is not None and upper95 is not None:
             predictions[f"{prefix} uncertainty lower95"] = lower95
             predictions[f"{prefix} uncertainty upper95"] = upper95
+
+    if checkpoint_path.exists() and recompute_intervals:
+        print(
+            "Recomputing 95% intervals with empirical percentiles "
+            "from saved checkpoints...",
+            flush=True,
+        )
+        mc_loader = DataLoader(TensorDataset(x_test), batch_size=256, shuffle=False)
+
+        for seed in sorted(saved_checkpoints["models"]):
+            seed_models = saved_checkpoints["models"][seed]
+
+            mc_model = SequenceRegressor("GRU").to(DEVICE)
+            mc_model.load_state_dict(seed_models["MC Dropout GRU"])
+            torch.manual_seed(seed + 500_000)
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed_all(seed + 500_000)
+            mc_model.train()
+            mc_scaled_draws = []
+            with torch.no_grad():
+                for _ in range(MC_PASSES):
+                    batches = [
+                        mc_model(batch.to(DEVICE)).cpu().numpy()
+                        for (batch,) in mc_loader
+                    ]
+                    mc_scaled_draws.append(np.concatenate(batches, axis=0))
+            mc_mid_draws, mc_range_draws = inverse_predictions(
+                np.stack(mc_scaled_draws, axis=0),
+                midpoint_scaler,
+                range_scaler,
+            )
+            mc_lower95, mc_upper95 = percentile_interval(
+                mc_mid_draws, np.maximum(mc_range_draws, 0.0)
+            )
+            del mc_model
+
+            ensemble_midpoints = []
+            ensemble_ranges = []
+            for state in seed_models["ELSTM (M=100)"]:
+                member = SequenceRegressor("LSTM").to(DEVICE)
+                member.load_state_dict(state)
+                member_scaled = predict_scaled(member, x_test)
+                member_mid, member_range = inverse_predictions(
+                    member_scaled, midpoint_scaler, range_scaler
+                )
+                ensemble_midpoints.append(member_mid)
+                ensemble_ranges.append(np.maximum(member_range, 0.0))
+                del member
+            ensemble_lower95, ensemble_upper95 = percentile_interval(
+                np.stack(ensemble_midpoints, axis=0),
+                np.stack(ensemble_ranges, axis=0),
+            )
+
+            for model_name in model_names:
+                prefix = f"{model_name} seed {seed}"
+                interval_low = (
+                    np.asarray(predictions[f"{prefix} midpoint"])
+                    - np.asarray(predictions[f"{prefix} range"]) / 2
+                )
+                interval_high = (
+                    np.asarray(predictions[f"{prefix} midpoint"])
+                    + np.asarray(predictions[f"{prefix} range"]) / 2
+                )
+                metric_row = next(
+                    row
+                    for row in rows
+                    if row["Seed"] == seed and row["Model"] == model_name
+                )
+                metric_row["Range PICP"] = np.mean(
+                    (actual_low >= interval_low) & (actual_high <= interval_high)
+                )
+
+                if model_name == "MC Dropout GRU":
+                    lower95, upper95 = mc_lower95, mc_upper95
+                elif model_name == "ELSTM (M=100)":
+                    lower95, upper95 = ensemble_lower95, ensemble_upper95
+                else:
+                    continue
+
+                metric_row["Uncertainty PICP95"] = np.mean(
+                    (actual_low >= lower95) & (actual_high <= upper95)
+                )
+                metric_row["Uncertainty MPIW95 (VND)"] = np.mean(
+                    upper95 - lower95
+                )
+                predictions[f"{prefix} uncertainty lower95"] = lower95
+                predictions[f"{prefix} uncertainty upper95"] = upper95
+
+        print("Saved-checkpoint interval recomputation complete.", flush=True)
 
     for run_index, seed in enumerate(SEEDS, start=1):
         if seed in saved_checkpoints["models"]:
@@ -315,13 +423,8 @@ def main() -> None:
         mc_range_draws = np.maximum(mc_range_draws, 0.0)
         mc_midpoint = mc_mid_draws.mean(axis=0)
         mc_range = mc_range_draws.mean(axis=0)
-        mc_low_draws = mc_mid_draws - mc_range_draws / 2
-        mc_high_draws = mc_mid_draws + mc_range_draws / 2
-        mc_lower95 = mc_low_draws.mean(axis=0) - 1.96 * mc_low_draws.std(
-            axis=0, ddof=1
-        )
-        mc_upper95 = mc_high_draws.mean(axis=0) + 1.96 * mc_high_draws.std(
-            axis=0, ddof=1
+        mc_lower95, mc_upper95 = percentile_interval(
+            mc_mid_draws, mc_range_draws
         )
         evaluate(
             seed,
@@ -394,13 +497,8 @@ def main() -> None:
         ensemble_ranges_array = np.stack(ensemble_ranges, axis=0)
         ensemble_midpoint = ensemble_midpoints_array.mean(axis=0)
         ensemble_range = ensemble_ranges_array.mean(axis=0)
-        member_lows = ensemble_midpoints_array - ensemble_ranges_array / 2
-        member_highs = ensemble_midpoints_array + ensemble_ranges_array / 2
-        ensemble_lower95 = member_lows.mean(axis=0) - 1.96 * member_lows.std(
-            axis=0, ddof=1
-        )
-        ensemble_upper95 = member_highs.mean(axis=0) + 1.96 * member_highs.std(
-            axis=0, ddof=1
+        ensemble_lower95, ensemble_upper95 = percentile_interval(
+            ensemble_midpoints_array, ensemble_ranges_array
         )
         evaluate(
             seed,

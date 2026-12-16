@@ -1,4 +1,4 @@
-# Dự báo tỷ giá USD/VND bằng MC Dropout GRU
+# Dự báo tỷ giá USD/VND bằng GRU và khoảng dự báo
 
 ## 1. Mục tiêu và dữ liệu
 
@@ -44,7 +44,7 @@ X[t] = [Midpoint[t-20:t], Range[t-20:t]]
 Y[t] = [Midpoint[t], Range[t]]
 ```
 
-## 3. Kiến trúc MC Dropout GRU
+## 3. Kiến trúc mô hình đối chứng MC Dropout GRU
 
 ```text
 Input (20, 2)
@@ -147,6 +147,28 @@ Khoảng tin cậy 95%:
 | MPIW | 1.838,53 VND |
 
 PICP đạt 100% cho thấy mọi giá Close thực trong mẫu test đều nằm trong khoảng dự báo 95%. Tuy nhiên MPIW tương đối rộng (khoảng 1.839 VND), vì vậy độ bao phủ cao đi kèm độ rộng khoảng dự báo lớn.
+
+## 7.1. Mô hình cải tiến: Quantile GRU
+
+Mô hình cải tiến trong `train_quantile.py` dự báo trực tiếp `Midpoint` và `Range`, sau đó suy ra `Low/High`. Mô hình dùng:
+
+- 2 lớp GRU, hidden size 96, dropout 0.2.
+- Adam với learning rate `1e-3`.
+- Tối đa 200 epoch, early stopping patience 20.
+- `ReduceLROnPlateau` trên validation loss.
+- Pinball loss cho phân vị 2.5% và 97.5%.
+- MSE cho `Midpoint` và `Range`.
+- Interval loss để hạn chế độ rộng khoảng.
+- Calibration offset chọn từ validation, không dùng test.
+
+Kết quả trung bình 5 seed:
+
+| Mô hình | PICP95 | MPIW95 (VND) | Range MAE (VND) |
+|---|---:|---:|---:|
+| MC Dropout GRU ban đầu | 100.00% | 1,729.83 | 500.83 |
+| Quantile GRU cải tiến | 99.38% | 420.75 | 366.80 |
+
+Quantile GRU giảm MPIW khoảng 75.7% và Range MAE khoảng 26.8%. PICP vẫn cao hơn 95% do lệch phân phối validation–test, nhưng không còn đạt 100% ở mọi seed.
 
 ### Biểu đồ dự báo và khoảng tin cậy 95%
 

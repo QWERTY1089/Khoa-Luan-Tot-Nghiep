@@ -296,6 +296,8 @@ def main() -> None:
     actual_mid = actual["Mid"].to_numpy(dtype=float)
     actual_range = actual["Range"].to_numpy(dtype=float)
     actual_close = actual["Close"].to_numpy(dtype=float)
+    actual_low = actual_mid - actual_range / 2
+    actual_high = actual_mid + actual_range / 2
     dates = actual["Date"]
     metrics = []
     result_columns: dict[str, object] = {"Date": dates, "Close actual": actual_close}
@@ -318,7 +320,9 @@ def main() -> None:
                 "Mid RMSE (VND)": mid_rmse,
                 "Range MAE (VND)": range_mae,
                 "Range RMSE (VND)": range_rmse,
-                "Range PICP": np.mean((actual_close >= lower) & (actual_close <= upper)),
+                "Range PICP": np.mean(
+                    (actual_low >= lower) & (actual_high <= upper)
+                ),
                 "Range MPIW (VND)": np.mean(upper - lower),
                 "Train seconds": training_info[name]["train_seconds"],
             }
@@ -334,6 +338,8 @@ def main() -> None:
     mean_range = ensemble_range.mean(axis=0)
     range_lower = mean_mid - mean_range / 2
     range_upper = mean_mid + mean_range / 2
+    result_columns["ELSTM (M=100) lower"] = range_lower
+    result_columns["ELSTM (M=100) upper"] = range_upper
     close_mae, close_rmse = mae_rmse(actual_close, mean_mid)
     mid_mae, mid_rmse = mae_rmse(actual_mid, mean_mid)
     range_mae, range_rmse = mae_rmse(actual_range, mean_range)
@@ -347,25 +353,12 @@ def main() -> None:
             "Range MAE (VND)": range_mae,
             "Range RMSE (VND)": range_rmse,
             "Range PICP": np.mean(
-                (actual_close >= range_lower) & (actual_close <= range_upper)
+                (actual_low >= range_lower) & (actual_high <= range_upper)
             ),
             "Range MPIW (VND)": np.mean(range_upper - range_lower),
             "Train seconds": training_info["ELSTM (M=100)"]["train_seconds"],
         }
     )
-
-    lower_members = ensemble_mid - ensemble_range / 2
-    upper_members = ensemble_mid + ensemble_range / 2
-    lower95 = lower_members.mean(axis=0) - 1.96 * lower_members.std(
-        axis=0, ddof=1
-    )
-    upper95 = upper_members.mean(axis=0) + 1.96 * upper_members.std(
-        axis=0, ddof=1
-    )
-    ensemble_picp95 = np.mean((actual_close >= lower95) & (actual_close <= upper95))
-    ensemble_mpiw95 = np.mean(upper95 - lower95)
-    result_columns["ELSTM 95% lower"] = lower95
-    result_columns["ELSTM 95% upper"] = upper95
 
     metrics_frame = pd.DataFrame(metrics)
     training_frame = pd.DataFrame(training_info).T.rename_axis("Model").reset_index()
@@ -394,11 +387,11 @@ def main() -> None:
     plt.plot(dates, mean_mid, label="ELSTM midpoint forecast", color="blue")
     plt.fill_between(
         dates,
-        lower95,
-        upper95,
+        range_lower,
+        range_upper,
         alpha=0.2,
         color="blue",
-        label="ELSTM ensemble 95% interval",
+        label="ELSTM predicted range",
     )
     plt.title("Baseline models: USD/VND test forecast")
     plt.xlabel("Date")
@@ -410,8 +403,11 @@ def main() -> None:
     plt.show()
 
     print(f"Device: {DEVICE}")
-    print(f"ELSTM ensemble 95% PICP: {ensemble_picp95:.2%}")
-    print(f"ELSTM ensemble 95% MPIW: {ensemble_mpiw95:.2f} VND")
+    elstm_metrics = metrics_frame.loc[
+        metrics_frame["Model"] == "ELSTM (M=100)"
+    ].iloc[0]
+    print(f"ELSTM range PICP: {elstm_metrics['Range PICP']:.2%}")
+    print(f"ELSTM range MPIW: {elstm_metrics['Range MPIW (VND)']:.2f} VND")
     print(f"Metrics: {metrics_path}")
     print(f"Predictions: {predictions_path}")
     print(f"Checkpoints: {checkpoint_path}")
