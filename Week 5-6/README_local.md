@@ -123,11 +123,11 @@ Các thước đo chính:
 
 - `MAE = mean(|y - y_pred|)`
 - `RMSE = sqrt(mean((y - y_pred)^2))`
-- `PICP = mean(y_thực thuộc [Lower95, Upper95])`
+- `PICP = mean(Low_thực >= Lower_pred và High_thực <= Upper_pred)`
 - `MPIW = mean(Upper95 - Lower95)`
 - `sMAPE = mean(200 * |y - y_pred| / (|y| + |y_pred|))`
 
-Đơn vị MAE, RMSE và MPIW là VND. PICP đo tỷ lệ quan sát thực nằm trong khoảng dự báo; MPIW đo độ rộng trung bình của khoảng dự báo.
+Trong đánh giá khoảng Low/High, một ngày chỉ được tính là được bao phủ nếu toàn bộ khoảng Low/High thực tế nằm trong khoảng dự báo. Đơn vị MAE, RMSE và MPIW là VND.
 
 ## 7. Kết quả chạy MC Dropout GRU
 
@@ -148,27 +148,7 @@ Khoảng tin cậy 95%:
 
 PICP đạt 100% cho thấy mọi giá Close thực trong mẫu test đều nằm trong khoảng dự báo 95%. Tuy nhiên MPIW tương đối rộng (khoảng 1.839 VND), vì vậy độ bao phủ cao đi kèm độ rộng khoảng dự báo lớn.
 
-## 7.1. Mô hình cải tiến: Quantile GRU
-
-Mô hình cải tiến trong `train_quantile.py` dự báo trực tiếp `Midpoint` và `Range`, sau đó suy ra `Low/High`. Mô hình dùng:
-
-- 2 lớp GRU, hidden size 96, dropout 0.2.
-- Adam với learning rate `1e-3`.
-- Tối đa 200 epoch, early stopping patience 20.
-- `ReduceLROnPlateau` trên validation loss.
-- Pinball loss cho phân vị 2.5% và 97.5%.
-- MSE cho `Midpoint` và `Range`.
-- Interval loss để hạn chế độ rộng khoảng.
-- Calibration offset chọn từ validation, không dùng test.
-
-Kết quả trung bình 5 seed:
-
-| Mô hình | PICP95 | MPIW95 (VND) | Range MAE (VND) |
-|---|---:|---:|---:|
-| MC Dropout GRU ban đầu | 100.00% | 1,729.83 | 500.83 |
-| Quantile GRU cải tiến | 99.38% | 420.75 | 366.80 |
-
-Quantile GRU giảm MPIW khoảng 75.7% và Range MAE khoảng 26.8%. PICP vẫn cao hơn 95% do lệch phân phối validation–test, nhưng không còn đạt 100% ở mọi seed.
+> **Lưu ý:** đây là kết quả legacy của lần chạy ban đầu, sử dụng cách dựng khoảng mean ± 1.96 × std và đánh giá Close. Phần Quantile GRU bên dưới dùng calibration trên validation và đánh giá bao phủ toàn bộ Low/High thực tế; không nên so sánh PICP của hai cách đánh giá như cùng một metric.
 
 ### Biểu đồ dự báo và khoảng tin cậy 95%
 
@@ -196,6 +176,78 @@ Ví dụ dự báo 10 ngày đầu của tập test:
 | 08/09/2025 | 26.375 | 26.260,160 | 429,400 | 25.457,920 | 27.111,700 |
 | 09/09/2025 | 26.385 | 26.275,020 | 448,110 | 25.524,900 | 27.162,699 |
 | 10/09/2025 | 26.360 | 26.278,631 | 519,690 | 25.391,360 | 27.306,789 |
+
+## 7.1. Mô hình đề xuất: Quantile GRU
+
+### Mục tiêu và kiến trúc
+
+Quantile GRU được cài đặt trong `train_quantile.py`. Đầu vào là 20 ngày lịch sử của hai chuỗi đã chuẩn hóa: `Midpoint` và `Range`. Mạng gồm hai lớp GRU xếp chồng, mỗi lớp có 96 hidden units, dropout 0.2, và một lớp Linear tạo hai đầu ra.
+
+Mô hình tham số hóa đầu ra thành `Midpoint_pred` và `Range_pred`; `Range_pred` được qua Softplus để không âm. Hai cận dự báo được dựng đối xứng quanh midpoint:
+
+```text
+Low_pred  = Midpoint_pred - Range_pred / 2
+High_pred = Midpoint_pred + Range_pred / 2
+```
+
+Vì vậy mô hình dùng quantile loss cho hai cận, nhưng cận dưới/trên không được dự báo độc lập: chúng bị ràng buộc đối xứng quanh midpoint. Điều này đảm bảo khoảng có thứ tự và không âm về độ rộng, nhưng có thể hạn chế khi khoảng giá thực tế bất đối xứng.
+
+### Hàm mất mát
+
+Với sai số `e = y - y_pred`, pinball loss cho phân vị `q` là:
+
+```text
+rho_q(e) = max(q * e, (q - 1) * e)
+```
+
+Hàm loss trong code kết hợp:
+
+```text
+Loss = Pinball_0.025(Low) + Pinball_0.975(High)
+     + 10.00 * (MSE_Midpoint + MSE_Range)
+     + 0.01 * predicted_interval_width
+```
+
+Trọng số phạt vi phạm bao phủ hiện đặt bằng 0.00. Các loss được tính trên target đã chuẩn hóa; metric báo cáo sau khi đổi về VND.
+
+### Huấn luyện và calibration
+
+| Tham số | Giá trị |
+|---|---:|
+| Cửa sổ đầu vào | 20 ngày |
+| Batch size | 32 |
+| Hidden size | 96 × 2 lớp GRU |
+| Dropout | 0.2 |
+| Optimizer / learning rate | Adam / 0.001 |
+| Scheduler | ReduceLROnPlateau, factor 0.5, patience 5, min LR 1e-5 |
+| Epoch tối đa / early stopping patience | 200 / 20 |
+| Quantile thấp / cao | 0.025 / 0.975 |
+| Seed | 42, 123, 2025, 7, 2026 |
+
+Sau huấn luyện, offset đối xứng được tìm trên validation bằng lưới từ -100 đến 500 VND, bước 1 VND. Nếu có offset đạt PICP validation tối thiểu 95%, chọn offset cho MPIW nhỏ nhất; nếu không, chọn offset có PICP gần 95% nhất. Offset được áp dụng nguyên trạng lên test, không tối ưu lại bằng test.
+
+PICP95 ở đây là tỷ lệ ngày mà toàn bộ khoảng `[Low_actual, High_actual]` nằm trong `[Low_pred, High_pred]`. MPIW95 là độ rộng trung bình của khoảng dự báo sau calibration.
+
+### Kết quả trên test
+
+Quantile GRU được báo cáo bằng trung bình ± độ lệch chuẩn qua 5 seed; dòng MC Dropout là kết quả legacy đơn lẻ để tham khảo:
+
+| Mô hình | Validation PICP95 (%) | Test PICP95 (%) | Test MPIW95 (VND) | Midpoint MAE (VND) | Range MAE (VND) |
+|---|---:|---:|---:|---:|---:|
+| MC Dropout GRU legacy* | — | 100.00 | 1,729.83 | — | 500.83 |
+| Quantile GRU | 95.08 ± 0.17 | 99.38 ± 0.21 | 420.75 ± 29.17 | 41.09 ± 6.43 | 366.80 ± 29.17 |
+
+*Kết quả legacy được giữ để đối chiếu mức cải thiện, nhưng không nên so sánh trực tiếp PICP vì cách đánh giá khoảng khác với Quantile GRU.
+
+So với MC Dropout GRU legacy, Quantile GRU giảm MPIW khoảng **75.7%** và Range MAE khoảng **26.8%**. PICP test vẫn cao hơn 95%, cho thấy khoảng còn bảo thủ và calibration trên validation không đảm bảo coverage test chính xác khi phân phối validation/test khác nhau. Vì vậy cần xem PICP cùng MPIW; coverage cao một mình không chứng minh khoảng tốt hơn.
+
+### Tệp Quantile GRU
+
+- `train_quantile.py`: huấn luyện, calibration trên validation và đánh giá test.
+- `quantile_metrics.csv`: metric của từng seed.
+- `quantile_summary.csv`: trung bình và độ lệch chuẩn qua 5 seed.
+- `quantile_predictions.csv`: cận dự báo và giá trị thực theo từng ngày.
+- `quantile_models.pt`: cấu hình và checkpoint của 5 mô hình.
 
 ## 8. Các mô hình đối chứng
 
@@ -340,6 +392,11 @@ Ba seed đã chọn được khai báo trong `train_multiseed.py`. Script huấn
 - `multiseed_test_predictions.csv`: dự báo test theo từng mô hình và seed.
 - `multiseed_models.pt`: checkpoint của các mô hình đa seed.
 - `multiseed_boxplot_errors.png`: boxplot sai số tuyệt đối và sMAPE theo mô hình/seed.
+- `train_quantile.py`: huấn luyện và đánh giá Quantile GRU.
+- `quantile_metrics.csv`: metric Quantile GRU theo seed.
+- `quantile_summary.csv`: metric Quantile GRU tổng hợp qua 5 seed.
+- `quantile_predictions.csv`: dự báo Quantile GRU trên test.
+- `quantile_models.pt`: checkpoint Quantile GRU.
 - `baseline_metrics.csv`: bảng thước đo baseline.
 - `baseline_test_predictions.csv`: dự báo và khoảng trên tập test.
 - `baseline_models.pt`: checkpoint mô hình baseline.
