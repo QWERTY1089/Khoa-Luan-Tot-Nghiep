@@ -290,6 +290,16 @@ def main() -> None:
     train_actual = load_actual("Midpoint_train.csv", "Range_train.csv")
     val_actual = load_actual("Midpoint_val.csv", "Range_val.csv")
     test_actual = load_actual("Midpoint_test.csv", "Rang_test.csv")
+    close_actual = pd.read_csv(DATA_DIR / "VND=X.csv")[["Date", "Close"]]
+    close_actual["Date"] = pd.to_datetime(close_actual["Date"], errors="raise")
+    close_actual["Close"] = pd.to_numeric(close_actual["Close"], errors="raise")
+    test_actual = test_actual.merge(
+        close_actual,
+        on="Date",
+        validate="one_to_one",
+    )
+    if not np.isfinite(test_actual["Close"].to_numpy(dtype=float)).all():
+        raise ValueError("Close actual contains NaN or infinite values")
     for split, dates, actual in (
         ("train", train_mid_dates, train_actual),
         ("validation", val_mid_dates, val_actual),
@@ -360,6 +370,7 @@ def main() -> None:
         "High actual": test_actual["High"],
         "Midpoint actual": test_actual["Mid"],
         "Range actual": test_actual["Range"],
+        "Close actual": test_actual["Close"],
     }
     states = {}
     for seed in args.seeds:
@@ -393,7 +404,9 @@ def main() -> None:
             & (test_actual["High"].to_numpy() <= upper)
         )
         mpiw = np.mean(interval_range)
-        close_mae = np.mean(np.abs(test_actual["Mid"].to_numpy() - midpoint))
+        close_mae = np.mean(
+            np.abs(test_actual["Close"].to_numpy() - midpoint)
+        )
         rows.append(
             {
                 "Seed": seed,
