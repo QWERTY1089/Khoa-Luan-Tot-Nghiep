@@ -16,7 +16,14 @@ Giá Close được dự báo gián tiếp bằng `Midpoint`; khoảng dự báo
 
 Hình dưới đây tóm tắt các bước từ chuẩn bị dữ liệu đến huấn luyện đa seed, suy luận và đánh giá mô hình.
 
-![Workflow dự báo USD/VND với MC Dropout GRU và các mô hình đối chứng](./workflow_multiseed.svg)
+![Workflow dự báo USD/VND với MC Dropout GRU, Quantile GRU và các mô hình đối chứng](./workflow_multiseed.svg)
+
+Workflow bao gồm hai nhánh mô hình chính:
+
+- MC Dropout GRU và các baseline huấn luyện theo 5 seed: `42, 123, 2025, 7, 2026`.
+- Quantile GRU huấn luyện riêng theo cùng 5 seed, dùng pinball loss và calibration offset trên validation.
+
+Tất cả mô hình dùng cùng cách chia dữ liệu theo thời gian và đánh giá PICP trên toàn bộ khoảng thực `[Low, High]`.
 
 Bộ dữ liệu được chia theo thời gian, không xáo trộn:
 
@@ -107,15 +114,17 @@ Với `T = 100`, kết quả trên tập test có dạng `[100, số_ngày_test,
 - Dự báo Midpoint: trung bình 100 mẫu.
 - Dự báo Range: trung bình 100 mẫu.
 - Range dự báo được giới hạn tối thiểu bằng 0.
-- Khoảng 95% được xây dựng từ mỗi mẫu thấp/cao:
+- Với từng lượt MC, dựng hai đầu mút; sau đó lấy percentile riêng cho các đầu mút:
 
 ```text
 low_t = midpoint_draw_t - range_draw_t / 2
 high_t = midpoint_draw_t + range_draw_t / 2
 
-Lower95 = mean(low_t) - 1.96 * std(low_t)
-Upper95 = mean(high_t) + 1.96 * std(high_t)
+Lower95 = percentile(low_t, 2.5)
+Upper95 = percentile(high_t, 97.5)
 ```
+
+Không cộng thêm `1.96 × std` lên các đầu mút đã bao gồm Range; cách percentile tránh tính rộng bất định lần thứ hai. Công thức mean ± 1.96 × std chỉ được giữ để mô tả kết quả legacy ở mục 7.
 
 ## 6. Thước đo đánh giá
 
@@ -241,6 +250,28 @@ Quantile GRU được báo cáo bằng trung bình ± độ lệch chuẩn qua 5
 
 So với MC Dropout GRU legacy, Quantile GRU giảm MPIW khoảng **75.7%** và Range MAE khoảng **26.8%**. PICP test vẫn cao hơn 95%, cho thấy khoảng còn bảo thủ và calibration trên validation không đảm bảo coverage test chính xác khi phân phối validation/test khác nhau. Vì vậy cần xem PICP cùng MPIW; coverage cao một mình không chứng minh khoảng tốt hơn.
 
+### Hình dự báo và phân phối sai số Quantile GRU
+
+![Dự báo và khoảng Quantile GRU trên tập test](./quantile_test_plot.png)
+
+**Nhận xét:**
+
+- Hình dự báo biểu diễn giá trị Close thực, midpoint trung bình và khoảng dự báo trung bình từ năm seed.
+- Khoảng Quantile GRU có độ rộng nhỏ hơn khoảng MC Dropout GRU legacy, đồng thời PICP95 test đạt 99,38 ± 0,21%.
+- Kết quả PICP và MPIW cần xem cùng nhau: PICP cao nhưng MPIW lớn vẫn chưa chứng minh khoảng dự báo tốt hơn.
+
+![Phân phối sai số tuyệt đối và sMAPE của Quantile GRU](./quantile_error_distribution.png)
+
+**Nhận xét từ phân phối sai số:**
+
+- Boxplot cho thấy phân phối sai số tuyệt đối và sMAPE trên 260 ngày test theo từng seed.
+- Các seed có mức sai số điểm tương đối sát nhau so với độ biến thiên lớn của Single-Run LSTM, cho thấy khởi tạo có ảnh hưởng nhưng không làm mất tính ổn định tổng quát.
+- Sai số thấp chưa đủ để kết luận khoảng dự báo tốt; cần kết hợp PICP95 và MPIW95.
+
+![Phân phối các metric Quantile GRU qua 5 seed](./quantile_metrics_distribution.png)
+
+**Nhận xét từ metric:** PICP95 tập trung gần 99,4%, trong khi MPIW95 và các MAE có biến thiên nhỏ hơn nhiều giữa các seed. Metric điểm và metric khoảng phải được nhìn đồng thời để đánh giá mô hình.
+
 ### Tệp Quantile GRU
 
 - `train_quantile.py`: huấn luyện, calibration trên validation và đánh giá test.
@@ -253,7 +284,7 @@ So với MC Dropout GRU legacy, Quantile GRU giảm MPIW khoảng **75.7%** và 
 
 - `Single-Run GRU`: hai lớp GRU, 64 units/lớp, dropout 0.2, huấn luyện một lần.
 - `Single-Run LSTM`: hai lớp LSTM, 64 units/lớp, dropout 0.2, huấn luyện một lần.
-- `ELSTM`: ensemble gồm 100 mô hình LSTM độc lập; kết quả lấy trung bình midpoint/range; khoảng 95% dùng mean ± 1.96 × standard deviation giữa các thành viên.
+- `ELSTM`: ensemble gồm 100 mô hình LSTM độc lập; kết quả điểm lấy trung bình midpoint/range; khoảng bất định 95% dùng percentile 2.5%–97.5% của các đầu mút Low/High giữa thành viên.
 
 Các baseline dùng chung độ dài chuỗi, batch size, learning rate, hàm MSE, optimizer và early stopping với mô hình MC Dropout GRU.
 
@@ -316,50 +347,52 @@ Các baseline dùng chung độ dài chuỗi, batch size, learning rate, hàm MS
 
 ## 9. Thí nghiệm đa seed (Multi-seed)
 
-Để đánh giá ảnh hưởng của khởi tạo trọng số và thứ tự mini-batch, các mô hình được huấn luyện lại với nhiều seed. Bộ kết quả hiện có bên dưới được tạo từ ba seed `42`, `123` và `2025`, cùng cách chia dữ liệu theo thời gian và 260 ngày test. MC Dropout GRU thực hiện 100 lượt suy luận ngẫu nhiên cho mỗi seed; ELSTM gồm 100 thành viên LSTM độc lập trong mỗi lần chạy.
+Để đánh giá ảnh hưởng của khởi tạo trọng số và thứ tự mini-batch, bốn mô hình đối chứng được huấn luyện với năm seed `42`, `123`, `2025`, `7` và `2026`, cùng cách chia dữ liệu theo thời gian và 260 ngày test. MC Dropout GRU thực hiện 100 lượt suy luận ngẫu nhiên cho mỗi seed; ELSTM gồm 100 thành viên LSTM độc lập trong mỗi lần chạy.
 
-Các bảng dưới đây trình bày **trung bình ± độ lệch chuẩn mẫu (ddof=1)** qua ba lần chạy đã hoàn tất. Độ lệch chuẩn PICP được biểu diễn theo điểm phần trăm (pp). Đây là thống kê trên cùng một giai đoạn test, không phải khoảng tin cậy thống kê trên các giai đoạn test độc lập.
+Các bảng dưới đây trình bày **trung bình ± độ lệch chuẩn mẫu (ddof=1)** qua năm seed. Độ lệch chuẩn PICP được biểu diễn theo điểm phần trăm (pp). Đây là thống kê trên cùng một giai đoạn test, không phải khoảng tin cậy thống kê trên các giai đoạn test độc lập.
 
-`train_multiseed.py` hiện được cấu hình cho năm seed `42`, `123`, `2025`, `7` và `2026`. Khi chạy lại, script nạp kết quả/checkpoint đã hoàn tất, bỏ qua ba seed cũ và chỉ huấn luyện thêm seed `7` và `2026`. Sau khi chạy xong, các file metrics và dự báo được cập nhật cho năm seed; khi đó chạy `plot_multiseed.py` để tái tạo boxplot năm seed. Các bảng và hình hiện có trong README vẫn là kết quả ba seed cho đến khi thí nghiệm mới hoàn tất.
+`train_multiseed.py` dùng các checkpoint và dữ liệu hiện tại để tạo lại kết quả cho đủ năm seed. Mỗi seed gồm bốn mô hình đối chứng; Quantile GRU được huấn luyện riêng với cùng năm seed. Các metric và dự báo được lưu trong CSV, còn `plot_multiseed.py` tạo boxplot cho 25 tổ hợp mô hình–seed.
+
+Theo đúng yêu cầu Tuần 1, bộ đối chứng bốn mô hình có **20 box = 4 mô hình × 5 seed**. Sau khi bổ sung Quantile GRU, biểu đồ tổng hợp chứa **25 box = 5 mô hình × 5 seed**.
 
 ### Metric trung bình ± độ lệch chuẩn
 
 | Mô hình | Close MAE (VND) | Close RMSE (VND) | Midpoint MAE (VND) | Midpoint RMSE (VND) | Range MAE (VND) | Range RMSE (VND) |
 |---|---:|---:|---:|---:|---:|---:|
-| MC Dropout GRU | 93.63 ± 30.80 | 105.20 ± 29.01 | 98.74 ± 31.44 | 110.46 ± 29.52 | 470.91 ± 43.34 | 488.86 ± 45.29 |
-| Single-Run GRU | 62.83 ± 39.25 | 73.77 ± 35.78 | 67.40 ± 40.44 | 78.59 ± 36.57 | 492.83 ± 36.16 | 506.15 ± 34.92 |
-| Single-Run LSTM | 137.20 ± 139.20 | 165.48 ± 167.81 | 136.67 ± 135.26 | 163.95 ± 163.13 | 441.20 ± 91.27 | 458.13 ± 93.10 |
-| ELSTM (M=100) | 70.08 ± 5.93 | 81.18 ± 5.53 | 73.88 ± 6.52 | 83.69 ± 5.94 | 372.69 ± 10.41 | 382.36 ± 11.21 |
+| MC Dropout GRU | 99.51 ± 23.37 | 112.03 ± 22.61 | 105.21 ± 24.08 | 117.68 ± 23.15 | 500.83 ± 64.87 | 518.74 ± 64.09 |
+| Single-Run GRU | 79.28 ± 36.00 | 89.14 ± 33.02 | 84.30 ± 37.00 | 94.37 ± 33.80 | 480.39 ± 42.50 | 494.33 ± 42.26 |
+| Single-Run LSTM | 139.87 ± 98.57 | 159.78 ± 118.94 | 141.69 ± 95.95 | 161.06 ± 115.44 | 373.17 ± 114.23 | 386.71 ± 118.76 |
+| ELSTM (M=100) | 67.65 ± 5.43 | 78.87 ± 5.17 | 71.21 ± 5.91 | 81.16 ± 5.54 | 369.95 ± 8.86 | 379.49 ± 9.34 |
+| Quantile GRU | 36.86 ± 5.12 | — | 41.09 ± 6.43 | — | 366.80 ± 29.17 | — |
 
 | Mô hình | Range PICP (%) | Range MPIW (VND) | PICP95 bất định (%) | MPIW95 bất định (VND) |
 |---|---:|---:|---:|---:|
-| MC Dropout GRU | 98.85 ± 1.39 | 524.86 ± 43.34 | 100.00 ± 0.00 | 1,754.46 ± 65.20 |
-| Single-Run GRU | 100.00 ± 0.00 | 546.78 ± 36.16 | — | — |
-| Single-Run LSTM | 85.77 ± 23.99 | 495.15 ± 91.27 | — | — |
-| ELSTM (M=100) | 99.36 ± 0.22 | 426.64 ± 10.41 | 100.00 ± 0.00 | 937.66 ± 19.66 |
+| MC Dropout GRU | 97.92 ± 2.85 | 554.78 ± 64.87 | 100.00 ± 0.00 | 1,729.83 ± 60.40 |
+| Single-Run GRU | 98.62 ± 1.40 | 534.34 ± 42.50 | — | — |
+| Single-Run LSTM | 63.69 ± 33.75 | 427.12 ± 114.23 | — | — |
+| ELSTM (M=100) | 97.00 ± 0.83 | 423.90 ± 8.86 | 100.00 ± 0.00 | 947.08 ± 15.83 |
 
-`Range PICP/MPIW` được tính từ khoảng `Midpoint ± Range/2`. `PICP95/MPIW95 bất định` là khoảng 95% được tạo từ biến thiên Monte Carlo hoặc biến thiên giữa các thành viên ensemble; baseline đơn lẻ không có metric này.
+`Range PICP/MPIW` đánh giá khoảng `Midpoint ± Range/2`; PICP chỉ đạt khi toàn bộ `[Low_actual, High_actual]` nằm trong khoảng dự báo. `PICP95/MPIW95 bất định` đánh giá khoảng percentile 95% từ MC Dropout hoặc ensemble. Hai loại MPIW thuộc hai định nghĩa khoảng khác nhau nên không so sánh trực tiếp với nhau.
 
 **Nhận xét kết quả đa seed:**
 
-- ELSTM cho MAE/RMSE Range thấp nhất và kết quả ổn định nhất qua seed (Range MAE `372.69 ± 10.41` VND; Close MAE `70.08 ± 5.93` VND). Chi phí tính toán cao hơn vì phải huấn luyện 100 LSTM cho mỗi seed.
-- MC Dropout GRU đạt PICP95 bất định `100%` ở cả ba seed, với MPIW95 trung bình `1,754.46` VND. Khoảng bao phủ tốt nhưng còn rộng.
-- Single-Run GRU có Close MAE trung bình thấp nhất (`62.83` VND), nhưng độ lệch chuẩn `39.25` VND cho thấy kết quả phụ thuộc đáng kể vào seed; PICP từ khoảng dự báo Midpoint/Range là 100% trong cả ba lần chạy.
-- Single-Run LSTM biến động mạnh nhất: độ lệch chuẩn Close MAE là `139.20` VND, chủ yếu do một lần chạy kém hơn rõ rệt. Do đó kết quả tốt của một seed riêng lẻ không đại diện cho hiệu năng ổn định.
-- PICP `100%` không đủ để kết luận khoảng dự báo tốt hơn; cần đọc cùng MPIW. MC Dropout đạt bao phủ cao với khoảng rộng hơn ELSTM.
+- ELSTM có kết quả điểm ổn định nhất qua seed (Close MAE `67.65 ± 5.43` VND; Range MAE `369.95 ± 8.86` VND), nhưng cần huấn luyện 100 LSTM cho mỗi seed.
+- MC Dropout GRU đạt PICP95 bất định `100%` qua năm seed, nhưng MPIW95 trung bình vẫn rộng (`1,729.83 ± 60.40` VND).
+- Single-Run GRU có Close MAE `79.28 ± 36.00` VND; kết quả còn biến động theo seed.
+- Single-Run LSTM biến động mạnh: Close MAE `139.87 ± 98.57` VND và Range PICP `63.69 ± 33.75`%. Một seed tốt riêng lẻ không đại diện cho hiệu năng ổn định.
+- PICP cao không tự nó chứng minh khoảng dự báo tốt hơn; cần xem cùng MPIW và giữ nhất quán định nghĩa khoảng khi so sánh.
 
 ### Boxplot sai số đa seed
 
-![Boxplot absolute error và sMAPE cho ba seed đã hoàn tất](./multiseed_boxplot_errors.png)
+![Boxplot absolute error và sMAPE cho 25 tổ hợp mô hình–seed](./multiseed_boxplot_errors.png)
 
-Mỗi boxplot thể hiện phân phối sai số trên các ngày test cho một cặp mô hình/seed; hình hiện tại có 12 box (4 mô hình × 3 seed). Sau khi hoàn tất hai seed mới và chạy lại plot script, biểu đồ sẽ có 20 box (4 mô hình × 5 seed). Biểu đồ dùng midpoint thực tế làm mục tiêu để so sánh điểm dự báo công bằng giữa các mô hình.
+Mỗi biểu đồ tổng hợp có 25 box (5 mô hình × 5 seed), mỗi box thể hiện phân phối sai số trên 260 ngày test của một tổ hợp mô hình–seed. Bộ đối chứng ban đầu vẫn có 20 box như yêu cầu Tuần 1. Biểu đồ dùng midpoint thực tế làm mục tiêu so sánh điểm dự báo.
 
 **Nhận xét từ boxplot:**
 
-- Ba seed của Single-Run GRU có vị trí trung vị khác nhau, phù hợp với độ lệch chuẩn MAE lớn trong bảng tổng hợp.
-- Single-Run LSTM seed `123` có phân phối lỗi rộng và nhiều lỗi lớn hơn hai seed còn lại; đây là lần chạy làm tăng đáng kể trung bình và độ lệch chuẩn LSTM.
-- ELSTM có phân phối sai số tương đối nhất quán giữa ba seed và các box tập trung hơn, phù hợp với độ lệch chuẩn metric thấp.
-- MC Dropout GRU có sai số điển hình lớn hơn LSTM seed tốt nhất, nhưng ổn định hơn so với lần chạy LSTM seed kém.
+- Single-Run LSTM có phân phối lỗi biến động rõ giữa các seed, phù hợp với độ lệch chuẩn MAE và PICP lớn.
+- Các box ELSTM tập trung hơn, phù hợp với độ lệch chuẩn Close MAE thấp qua năm seed.
+- Quantile GRU xuất hiện như một mô hình bổ sung có phân phối sai số điểm riêng; cần so sánh cùng PICP95/MPIW95 thay vì chỉ dựa vào MAE.
 - Boxplot gộp các ngày trong cùng một chuỗi test nên phù hợp để mô tả phân phối lỗi, không nên diễn giải các điểm ngày như các lần thử độc lập.
 
 ### Chạy lại thí nghiệm và tạo boxplot
@@ -371,15 +404,17 @@ python train_multiseed.py
 python plot_multiseed.py
 ```
 
-Ba seed đã chọn được khai báo trong `train_multiseed.py`. Script huấn luyện lưu metric từng seed, bảng tổng hợp và dự báo test; script plot tạo lại hình boxplot từ file dự báo, không cần huấn luyện lại mô hình.
+Năm seed được khai báo trong `train_multiseed.py`. Script lưu metric từng seed, bảng tổng hợp, dự báo test và checkpoint; script plot dựng lại 25 box từ file dự báo của 5 mô hình.
 
 ## 10. Nhận xét chung
+
+Các nhận xét dưới đây về LSTM, ELSTM và PICP 100% là kết quả legacy của lần chạy đơn; bảng đa seed ở mục 9 là kết quả cập nhật để đánh giá độ ổn định.
 
 - Single-Run LSTM cho sai số midpoint và Close thấp nhất trong tập đối chứng.
 - ELSTM cho Range MAE/RMSE thấp nhất nhưng PICP khoảng 97,31%.
 - MC Dropout GRU cùng Single-Run GRU có Range PICP 100% trong lần chạy đơn; khoảng bất định 95% của MC Dropout GRU có MPIW lớn (1.838,53 VND).
 - Vì PICP cao không nhất thiết đồng nghĩa dự báo tốt, cần xem cùng PICP và MPIW: khoảng càng hẹp mà vẫn giữ PICP cao thì càng hiệu quả.
-- Bảng kết quả ở các mục trước là lần chạy đơn ban đầu; mục Multi-seed bổ sung đánh giá biến thiên qua ba seed và không thay thế các kết quả đó.
+- Mục Multi-seed bổ sung đánh giá biến thiên qua năm seed và không thay thế các kết quả legacy đó.
 
 ## 11. Các file kết quả
 
@@ -391,12 +426,18 @@ Ba seed đã chọn được khai báo trong `train_multiseed.py`. Script huấn
 - `multiseed_summary.csv`: trung bình và độ lệch chuẩn metric qua các seed.
 - `multiseed_test_predictions.csv`: dự báo test theo từng mô hình và seed.
 - `multiseed_models.pt`: checkpoint của các mô hình đa seed.
-- `multiseed_boxplot_errors.png`: boxplot sai số tuyệt đối và sMAPE theo mô hình/seed.
+- `multiseed_boxplot_errors_baseline.png`: boxplot 20 tổ hợp của 4 mô hình đối chứng × 5 seed.
+- `multiseed_boxplot_errors.png`: boxplot tổng hợp 25 tổ hợp, gồm cả Quantile GRU.
 - `train_quantile.py`: huấn luyện và đánh giá Quantile GRU.
 - `quantile_metrics.csv`: metric Quantile GRU theo seed.
 - `quantile_summary.csv`: metric Quantile GRU tổng hợp qua 5 seed.
 - `quantile_predictions.csv`: dự báo Quantile GRU trên test.
 - `quantile_models.pt`: checkpoint Quantile GRU.
+- `plot_quantile.py`: tạo hình dự báo, phân phối sai số và phân phối metric của Quantile GRU.
+- `quantile_test_plot.png`: dự báo và khoảng test của Quantile GRU.
+- `quantile_error_distribution.png`: phân phối sai số tuyệt đối và sMAPE qua 5 seed.
+- `quantile_metrics_distribution.png`: phân phối PICP, MPIW và MAE qua 5 seed.
+- `workflow_multiseed.svg`: sơ đồ quy trình dữ liệu, mô hình, đánh giá và lưu kết quả.
 - `baseline_metrics.csv`: bảng thước đo baseline.
 - `baseline_test_predictions.csv`: dự báo và khoảng trên tập test.
 - `baseline_models.pt`: checkpoint mô hình baseline.
